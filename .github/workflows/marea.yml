@@ -35,11 +35,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - name: Comprobar la frase de firma
-        env:
-          FIRMA: ${{ secrets.BOSS_FIRMA }}
-        run: |
-          if [ "${#FIRMA}" -lt 24 ]; then echo "::error::Crea el secreto BOSS_FIRMA con una frase de al menos 24 caracteres (Settings, Secrets and variables, Actions)"; exit 1; fi
       - name: Escribir build.gradle
         run: |
           mkdir -p 'app'
@@ -2389,6 +2384,11 @@ jobs:
       contents: write
       actions: read
     steps:
+      - name: Comprobar la frase de firma
+        env:
+          FIRMA: ${{ secrets.BOSS_FIRMA }}
+        run: |
+          if [ "${#FIRMA}" -lt 24 ]; then echo "::error::Crea el secreto BOSS_FIRMA con una frase de al menos 24 caracteres (Settings, Secrets and variables, Actions)"; exit 1; fi
       - name: Firmar y entregar
         env:
           GH_TOKEN: ${{ github.token }}
