@@ -48,7 +48,7 @@ jobs:
                   minSdk 26
                   targetSdk 34
                   versionCode((System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger())
-                  versionName "3.12"
+                  versionName "3.13"
                   buildConfigField "String", "REPO", "\"${System.getenv('GITHUB_REPOSITORY') ?: ''}\""
                   ndk { abiFilters "arm64-v8a", "armeabi-v7a" }
               }
@@ -85,6 +85,7 @@ jobs:
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
               <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+              <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
               <uses-permission android:name="android.permission.WAKE_LOCK"/>
               <uses-permission android:name="android.permission.VIBRATE"/>
               <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
@@ -224,12 +225,26 @@ jobs:
 
               private String lanzar(Intent i, String ok) {
                   KeyguardManager k = c.getSystemService(KeyguardManager.class);
+                  if (!puedeAbrir()) return dejarAviso(i);
                   if (k.isKeyguardLocked()) {
                       try { c.startActivity(new Intent(c, Puente.class).putExtra(Puente.QUE, i).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); } catch (Exception e) { }
                       return k.isKeyguardSecure() ? BLOQUEADO : ok;
                   }
                   try { c.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return ok; }
                   catch (Exception e) { return "No encontré una aplicación que pueda hacer eso."; }
+              }
+              /** Sin ese permiso Android ignora en silencio lo que se abre desde segundo plano. */
+              private boolean puedeAbrir() { return Principal.visible || android.provider.Settings.canDrawOverlays(c); }
+              private static final String TOCA = "Android no me deja abrirlo solo. Te dejé un aviso: tócalo y se abre.";
+              private String dejarAviso(Intent i) {
+                  android.app.NotificationManager m = c.getSystemService(android.app.NotificationManager.class);
+                  if (!m.areNotificationsEnabled()) return "Para abrir aplicaciones me falta un permiso. Entra a Boss y toca: para abrir aplicaciones.";
+                  m.createNotificationChannel(new android.app.NotificationChannel("abrir", "Abrir lo que pides", android.app.NotificationManager.IMPORTANCE_HIGH));
+                  android.app.PendingIntent p = android.app.PendingIntent.getActivity(c, 20, i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                      android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT);
+                  m.notify(20, new android.app.Notification.Builder(c, "abrir").setSmallIcon(android.R.drawable.ic_menu_send)
+                      .setContentTitle("Toca para abrirlo").setContentText("Lo que me pediste está listo").setContentIntent(p).setAutoCancel(true).setTimeoutAfter(120000).build());
+                  return TOCA;
               }
               private Intent ver(String u) { return new Intent(Intent.ACTION_VIEW, Uri.parse(u)); }
 
@@ -332,13 +347,14 @@ jobs:
                   Mano.preparar(e[1], e[2]);
                   String r = abrirChat(e[0], e[1]);
                   if (r == null) return "";
-                  if (!r.equals(BLOQUEADO)) Mano.soltar();
+                  if (!r.equals(BLOQUEADO) && !r.equals(TOCA)) Mano.soltar();
                   return r;
               }
 
               private String desbloquear() {
                   KeyguardManager k = c.getSystemService(KeyguardManager.class);
                   if (!k.isKeyguardLocked()) return "El teléfono ya está desbloqueado.";
+                  if (!puedeAbrir()) return "Me falta un permiso. Entra a Boss y toca: para abrir aplicaciones.";
                   try { c.startActivity(new Intent(c, Puente.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); } catch (Exception e) { }
                   return k.isKeyguardSecure() ? "Pon tu huella o tu PIN." : "Listo.";
               }
@@ -1343,8 +1359,8 @@ jobs:
               static final String[][] PASOS = {
                   {"¿Cómo te llamas?", "Hola, soy Boss. Vamos a prepararme juntos. Primero, escribe tu nombre para saludarte.", "Guardar"},
                   {"Permiso de micrófono", "Necesito el micrófono para oírte. Tu audio se procesa en el teléfono y no se guarda. Toca el botón y acepta. También te pediré mostrar avisos.", "Permitir"},
-                  {"Mostrarme sobre otras apps", "Con este permiso puedo abrir aplicaciones cuando me lo pidas. Busca Boss en la lista, actívalo y regresa.", "Abrir ajustes"},
-                  {"Que no me duerman", "El ahorro de batería puede apagarme. Busca Boss, elige sin restricciones o no optimizar, y regresa.", "Abrir ajustes"},
+                  {"Abrir aplicaciones", "Android exige este permiso para que yo abra YouTube, WhatsApp o la cámara cuando me lo pidas. Busca Boss en la lista, actívalo y regresa. Si sale en gris, toca Ahora no y sigue.", "Abrir ajustes"},
+                  {"Que no me duerman", "Para escucharte siempre necesito que el ahorro de batería no me apague. Toca el botón y elige Permitir.", "Permitir"},
                   {"Elige mi voz", "Así sueno ahora. Toca otra voz o cambia mi estilo hasta que te guste, y luego continúa.", "Me gusta, continuar"},
                   {"Actualizarme solo", "Con este permiso puedo instalar mis versiones nuevas desde tu GitHub. Actívalo y regresa.", "Abrir ajustes"},
                   {"Respuestas más inteligentes", "Esto es opcional. Sin clave ya busco en internet. Si quieres conversar mejor, pega una clave de Gemini, que tiene plan gratis.", "Guardar clave"},
@@ -1352,10 +1368,14 @@ jobs:
 
               static boolean opcional(int p) { return p == ENCIMA || p == BATERIA || p == ACTUALIZAR || p == CLAVE; }
 
+              /** Lo que no hace falta para empezar queda en Mas ajustes. */
+              static boolean corto(int p) { return p != VOZ_BOSS && p != ACTUALIZAR && p != CLAVE; }
+              static int numero(int p) { int n = 0; for (int i = 0; i <= p && i < FIN; i++) if (corto(i)) n++; return n; }
+
               /** Salta los pasos que ya estan listos. Nombre, voz de Boss y clave solo avanzan con el boton. */
               static int siguiente(int p, boolean[] listo) {
                   p = Math.max(0, Math.min(p, FIN));
-                  while (p < FIN && listo[p]) p++;
+                  while (p < FIN && (listo[p] || !corto(p))) p++;
                   return p;
               }
           }
@@ -1787,6 +1807,8 @@ jobs:
               private LinearLayout guia, panel;
               private TextView gTitulo, gTexto;
               private Button gBoton, gVoz, gEstilo, gOmitir, gOir;
+              static volatile boolean visible = false;
+              private LinearLayout principal, mas;
               private int mostrado = -1, dicho = -1;
               private static final String[] TONO = {"imponente", "muy grave", "grave", "normal", "agudo"};
               private TextToSpeech muestra;
@@ -1854,13 +1876,35 @@ jobs:
                       else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) pedirMic();
                       else startForegroundService(i);
                   });
-                  permisoMic = boton(panel, "1. Permitir micrófono", MEDIO, v -> pedirMic());
-                  permisoVer = boton(panel, "2. Mostrar sobre otras apps", MEDIO, v -> ir(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))));
-                  permisoBat = boton(panel, "3. Quitar ahorro de batería", MEDIO, v -> ir(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)));
-                  permisoCon = boton(panel, "Permitir contactos, para WhatsApp", MEDIO, v -> requestPermissions(new String[]{Manifest.permission.READ_CONTACTS}, 3));
-                  permisoMano = boton(panel, "Permitir que envíe por WhatsApp", MEDIO, v -> {
+                  permisoMic = boton(panel, "Para oírte: permitir micrófono", MEDIO, v -> pedirMic());
+                  permisoVer = boton(panel, "Para abrir aplicaciones", MEDIO, v -> ir(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))));
+                  permisoBat = boton(panel, "Para que no me duerman", MEDIO, v -> pedirBateria());
+                  permisoCon = boton(panel, "Para encontrar a tus contactos", MEDIO, v -> requestPermissions(new String[]{Manifest.permission.READ_CONTACTS}, 3));
+                  permisoMano = boton(panel, "Para enviar WhatsApp yo solo", MEDIO, v -> {
                       Toast.makeText(this, "Busca Boss en Accesibilidad y actívalo", Toast.LENGTH_LONG).show(); ir(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); });
-                  notaMano = texto(panel, "Si Android dice «configuración restringida»: Ajustes, Aplicaciones, Boss, menú de tres puntos, Permitir ajustes restringidos.", 14);
+                  notaMano = texto(panel, "Activa solo lo que quieras usar. Si un permiso sale en gris o dice «configuración restringida»: Ajustes, Aplicaciones, Boss, menú de tres puntos, Permitir ajustes restringidos.", 14);
+                  ultimo = texto(panel, "", 16);
+                  texto(panel, "Prueba una orden escribiéndola", 20);
+                  prueba = new EditText(this); prueba.setTextColor(ESPUMA); prueba.setHintTextColor(Color.rgb(201, 179, 207));
+                  prueba.setHint("abre WhatsApp"); prueba.setSingleLine(true); panel.addView(prueba);
+                  boton(panel, "Probar", MEDIO, v -> {
+                      String t = prueba.getText().toString(); if (t.trim().isEmpty()) return;
+                      Escucha.ultimo = "Pensando…"; pintar();
+                      new Thread(() -> {
+                          String r;
+                          try { r = new Acciones(this).hacer(Orden.leer(t)); } catch (Exception e) { r = "Algo falló con esa orden."; }
+                          Escucha.ultimo = "Escribiste: " + t + "\nRespondí: " + r;
+                      }).start();
+                  });
+                  texto(panel, "Lo que puedes decir", 20);
+                  texto(panel, "Oye Boss, vamos a estudiar\nOye Boss, estoy aburrido\nOye Boss, mándale un mensaje a mamá que ya voy llegando\nOye Boss, ¿por qué el mar es salado?\nOye Boss, ¿qué noticias hay hoy en Ecuador?\nOye Boss, ¿cuánto es doce por ocho?\nOye Boss, desbloquea el teléfono\nOye Boss, ¿qué hora es?\nOye Boss, alarma a las seis y media de la mañana\nOye Boss, temporizador de diez minutos\nOye Boss, abre la cámara\n"
+                      + "Oye Boss, busca recetas de encebollado\nOye Boss, busca videos de anime\nOye Boss, llévame al malecón\nOye Boss, prende la linterna\nOye Boss, sube el volumen\n"
+                      + "Oye Boss, pausa la música\nOye Boss, anota comprar cuaderno\nOye Boss, lee mis pendientes\nOye Boss, borra mis pendientes\nOye Boss, recupera mis pendientes\nOye Boss, revisa tu seguridad\nOye Boss, deja de escuchar", 16);
+                  principal = panel;
+                  Button abrirMas = boton(panel, "Más ajustes", MEDIO, null);
+                  mas = vertical(panel); mas.setVisibility(View.GONE);
+                  abrirMas.setOnClickListener(v -> { boolean a = mas.getVisibility() != View.VISIBLE; mas.setVisibility(a ? View.VISIBLE : View.GONE); abrirMas.setText(a ? "Ocultar ajustes" : "Más ajustes"); });
+                  panel = mas;       // lo que sigue queda dentro de Mas ajustes
                   texto(panel, "Solo tu voz", 20);
                   exigencia = boton(panel, "", MEDIO, v -> conPermiso(() -> {
                       SharedPreferences s1 = getSharedPreferences("marea", MODE_PRIVATE);
@@ -1870,7 +1914,6 @@ jobs:
                       stopService(new Intent(this, Escucha.class));
                       getSharedPreferences("marea", MODE_PRIVATE).edit().remove("voz").remove("vozBase").remove("vozLimite").apply();
                       Escucha.ultimo = "Voz borrada. Toca Activar para registrarla de nuevo."; }));
-                  ultimo = texto(panel, "", 16);
                   texto(panel, "Cómo te habla", 20);
                   EditText nombre = new EditText(this); nombre.setTextColor(ESPUMA); nombre.setHintTextColor(Color.rgb(201, 179, 207));
                   nombre.setHint("Tu nombre"); nombre.setSingleLine(true); nombre.setText(Caja.leer(this, "nombre")); panel.addView(nombre);
@@ -1910,18 +1953,6 @@ jobs:
                       version.setText("Revisando…");
                       new Thread(() -> { String r = Actualizador.revisar(getApplicationContext(), true); reloj.post(() -> version.setText(r)); }).start();
                   });
-                  texto(panel, "Prueba una orden escribiéndola", 20);
-                  prueba = new EditText(this); prueba.setTextColor(ESPUMA); prueba.setHintTextColor(Color.rgb(201, 179, 207));
-                  prueba.setHint("abre WhatsApp"); prueba.setSingleLine(true); panel.addView(prueba);
-                  boton(panel, "Probar", MEDIO, v -> {
-                      String t = prueba.getText().toString(); if (t.trim().isEmpty()) return;
-                      Escucha.ultimo = "Pensando…"; pintar();
-                      new Thread(() -> {
-                          String r;
-                          try { r = new Acciones(this).hacer(Orden.leer(t)); } catch (Exception e) { r = "Algo falló con esa orden."; }
-                          Escucha.ultimo = "Escribiste: " + t + "\nRespondí: " + r;
-                      }).start();
-                  });
                   texto(panel, "Respuestas con internet", 20);
                   TextView nota = texto(panel, "", 16);
                   SharedPreferences datos = getSharedPreferences("marea", MODE_PRIVATE);
@@ -1941,10 +1972,7 @@ jobs:
                           ver.run();
                       });
                   });
-                  texto(panel, "Lo que puedes decir", 20);
-                  texto(panel, "Oye Boss, vamos a estudiar\nOye Boss, estoy aburrido\nOye Boss, mándale un mensaje a mamá que ya voy llegando\nOye Boss, ¿por qué el mar es salado?\nOye Boss, ¿qué noticias hay hoy en Ecuador?\nOye Boss, ¿cuánto es doce por ocho?\nOye Boss, desbloquea el teléfono\nOye Boss, ¿qué hora es?\nOye Boss, alarma a las seis y media de la mañana\nOye Boss, temporizador de diez minutos\nOye Boss, abre la cámara\n"
-                      + "Oye Boss, busca recetas de encebollado\nOye Boss, busca videos de anime\nOye Boss, llévame al malecón\nOye Boss, prende la linterna\nOye Boss, sube el volumen\n"
-                      + "Oye Boss, pausa la música\nOye Boss, anota comprar cuaderno\nOye Boss, lee mis pendientes\nOye Boss, borra mis pendientes\nOye Boss, recupera mis pendientes\nOye Boss, revisa tu seguridad\nOye Boss, deja de escuchar", 16);
+                  panel = principal;
               }
               private LinearLayout vertical(LinearLayout l) { LinearLayout v = new LinearLayout(this); v.setOrientation(LinearLayout.VERTICAL); l.addView(v); return v; }
               private void siguienteVoz(TextView cual) {
@@ -2039,7 +2067,7 @@ jobs:
                       }
                       case Guia.MICROFONO: pedirMic(); break;
                       case Guia.ENCIMA: ir(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))); break;
-                      case Guia.BATERIA: ir(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)); break;
+                      case Guia.BATERIA: pedirBateria(); break;
                       case Guia.VOZ_BOSS: avanzar(); break;
                       case Guia.ACTUALIZAR: ir(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()))); break;
                       case Guia.CLAVE: if (guardarClave(gCampo.getText().toString().trim())) avanzar(); break;
@@ -2073,7 +2101,7 @@ jobs:
                   gBoton.setVisibility(leyendo ? View.GONE : View.VISIBLE); gOir.setVisibility(leyendo ? View.GONE : View.VISIBLE);
                   if (p != mostrado) {
                       mostrado = p;
-                      gTitulo.setText("Paso " + (p + 1) + " de " + Guia.FIN + ": " + Guia.PASOS[p][0]); gTexto.setText(Guia.PASOS[p][1]); gBoton.setText(Guia.PASOS[p][2]);
+                      gTitulo.setText("Paso " + Guia.numero(p) + " de " + Guia.numero(Guia.FIN) + ": " + Guia.PASOS[p][0]); gTexto.setText(Guia.PASOS[p][1]); gBoton.setText(Guia.PASOS[p][2]);
                       gCampo.setVisibility(p == Guia.NOMBRE || p == Guia.CLAVE ? View.VISIBLE : View.GONE);
                       gCampo.setHint(p == Guia.NOMBRE ? "Tu nombre" : "Pega aquí tu clave");
                       gCampo.setInputType(p == Guia.CLAVE ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD : InputType.TYPE_CLASS_TEXT);
@@ -2112,6 +2140,11 @@ jobs:
                   if (p == 2 && r == RESULT_OK && x != null) { x.run(); pintar(); }
               }
               private void ir(Intent i) { try { startActivity(i); } catch (Exception e) { Toast.makeText(this, "Búscalo en los Ajustes del teléfono", Toast.LENGTH_LONG).show(); } }
+              /** Una sola pregunta de Android; si el telefono no la tiene, abre la lista. */
+              private void pedirBateria() {
+                  try { startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))); }
+                  catch (Exception e) { ir(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)); }
+              }
               private void pedirMic() {
                   requestPermissions(Build.VERSION.SDK_INT >= 33 ? new String[]{Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS}
                       : new String[]{Manifest.permission.RECORD_AUDIO}, 1);
@@ -2137,12 +2170,12 @@ jobs:
                   permisoVer.setVisibility(Settings.canDrawOverlays(this) ? View.GONE : View.VISIBLE);
                   permisoBat.setVisibility(getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()) ? View.GONE : View.VISIBLE);
               }
-              @Override protected void onResume() { super.onResume(); reloj.post(pulso);
+              @Override protected void onResume() { super.onResume(); visible = true; reloj.post(pulso);
                   // si estaba activo y Android lo apago, revive al abrir la app
                   if (!Escucha.viva && Guardian.quiere(this) && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
                       try { startForegroundService(new Intent(this, Escucha.class)); } catch (Exception e) { }
               }
-              @Override protected void onPause() { super.onPause(); reloj.removeCallbacks(pulso); }
+              @Override protected void onPause() { super.onPause(); visible = false; reloj.removeCallbacks(pulso); }
           }
           FIN_ARCHIVO
       - name: Escribir Puente.java
